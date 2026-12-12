@@ -1,0 +1,31 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const html=read('index.html');
+test('late camera permission is stopped after cancellation',async()=>{
+ const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,{style:{},play:async()=>{}});return elements.get(id)};
+ let resolve,stopped=0;
+ const ctx={videoStream:null,$,document:{hidden:false},navigator:{mediaDevices:{getUserMedia:()=>new Promise(r=>resolve=r)}},setStatus(){}};
+ const fragment=html.slice(html.indexOf('  let cameraEpoch=0'),html.indexOf('  async function captureAndDecode'));
+ vm.createContext(ctx);vm.runInContext(fragment,ctx);
+ const pending=ctx.startCamera();ctx.stopCamera();
+ resolve({getTracks:()=>[{stop(){stopped++}}]});await pending;
+ assert.equal(stopped,1);assert.equal(ctx.videoStream,null);assert.equal($('video').srcObject,null);
+ assert.match(html,/ctx.drawImage\(video, 0, 0\);\s*stopCamera\(\)/);
+ assert.match(html,/window.addEventListener\('pagehide',stopCamera\)/);
+});
+test('worker ignores arbitrary requests and retains unrelated caches',async()=>{
+ const scope='https://example.test/glyph/',handlers={},stores=new Map([['unrelated',new Map()]]);
+ const caches={open:async n=>{if(!stores.has(n))stores.set(n,new Map());const m=stores.get(n);return {put:async(k,v)=>m.set(k,v),match:async k=>m.get(k)?.clone()}},keys:async()=>[...stores.keys()],delete:async k=>stores.delete(k)};
+ const fetch=async req=>new Response(req.url===scope?'shell':'asset',{headers:{'content-type':req.url===scope?'text/html':'application/octet-stream'}});
+ vm.runInNewContext(read('sw.js'),{self:{registration:{scope},addEventListener:(n,f)=>handlers[n]=f},URL,Request,Response,Set,caches,fetch});
+ const run=n=>{let p;handlers[n]({waitUntil:x=>p=x});return p};
+ await run('install');await run('activate');assert.ok(stores.has('unrelated'));
+ const request=(path,mode='cors',method='GET',headers=new Headers())=>{let p;handlers.fetch({request:{url:new URL(path,scope).href,method,mode,headers},respondWith:x=>p=x});return p};
+ assert.equal(await(await request('icon.svg')).text(),'asset');
+ assert.equal(request('private'),undefined);assert.equal(request('private','navigate'),undefined);
+ assert.equal(request('icon.svg','cors','GET',new Headers({Authorization:'fixture'})),undefined);
+ assert.equal(request('icon.svg?unexpected=1'),undefined);
+});
