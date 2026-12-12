@@ -1631,6 +1631,7 @@
   }
 
   async function decodeSelectedFile(){
+    stopCamera();
     const file = $('imageFile').files && $('imageFile').files[0];
     const password = $('readPassword').value;
     if(!file){
@@ -1673,28 +1674,41 @@
     }
   }
 
+  let cameraEpoch=0, cameraPending=false;
+  function stopCamera(){
+    ++cameraEpoch;
+    cameraPending=false;
+    for(const track of videoStream?.getTracks()||[])track.stop();
+    videoStream=null;
+    $('video').srcObject=null;
+    $('video').style.display='none';
+    $('captureBtn').disabled=true;
+    $('cameraBtn').textContent='カメラ起動';
+  }
   async function startCamera(){
+    if(videoStream||cameraPending){stopCamera();return;}
+    if(document.hidden)return;
+    const epoch=++cameraEpoch;
+    cameraPending=true;
+    let stream;
+    const current=()=>epoch===cameraEpoch&&!document.hidden;
+    $('cameraBtn').textContent='キャンセル';
     try{
-      if(videoStream){
-        videoStream.getTracks().forEach(t=>t.stop());
-        videoStream = null;
-        $('video').style.display = 'none';
-        $('captureBtn').disabled = true;
-        $('cameraBtn').textContent = 'カメラ起動';
-        return;
-      }
-      videoStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' }, audio:false });
-      const video = $('video');
-      video.srcObject = videoStream;
+      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+      if(!current()){stream.getTracks().forEach(t=>t.stop());return;}
+      videoStream=stream;
+      const video=$('video');
+      video.srcObject=stream;
       await video.play();
-      video.style.display = 'block';
-      $('captureBtn').disabled = false;
-      $('cameraBtn').textContent = 'カメラ停止';
-      setStatus($('readStatus'), 'カメラを起動しました。画像全体を正面から大きく写してください。', 'warn');
+      if(!current()){stream.getTracks().forEach(t=>t.stop());return;}
+      video.style.display='block';
+      $('captureBtn').disabled=false;
+      $('cameraBtn').textContent='カメラ停止';
+      setStatus($('readStatus'),'カメラを起動しました。画像全体を正面から大きく写してください。','warn');
     }catch(e){
-      console.error(e);
-      setStatus($('readStatus'), 'カメラを起動できませんでした。ブラウザの権限を確認してください。', 'err');
-    }
+      if(current()){stopCamera();setStatus($('readStatus'),'カメラを起動できませんでした。ブラウザの権限を確認してください。','err');}
+      else if(stream)stream.getTracks().forEach(t=>t.stop());
+    }finally{if(epoch===cameraEpoch)cameraPending=false;}
   }
 
   async function captureAndDecode(){
@@ -1711,6 +1725,7 @@
       c.height = video.videoHeight;
       const ctx = c.getContext('2d', { willReadFrequently:true });
       ctx.drawImage(video, 0, 0);
+      stopCamera();
       const result = await decodeFromCanvas(c, password);
       $('resultText').textContent = result.text;
       setStatus($('readStatus'), result.status || '復号できました。', 'ok');
@@ -1736,6 +1751,7 @@
     const make = $('tabMake');
     const read = $('tabRead');
     make.addEventListener('click', () => {
+      stopCamera();
       make.classList.add('active');
       read.classList.remove('active');
       make.setAttribute('aria-selected','true');
@@ -1792,6 +1808,8 @@
     setStatus($('readStatus'), '復号結果を消去しました。');
   });
 
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
+  window.addEventListener('pagehide',stopCamera);
   setupTabs();
   applyModeUi();
   drawEmpty();
